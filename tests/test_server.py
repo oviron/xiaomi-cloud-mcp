@@ -1,0 +1,155 @@
+import base64
+import json
+
+import pytest
+
+from xiaomi_cloud_mcp import cloud, server, spec
+
+SPEC = {
+    "type": "urn:miot-spec-v2:device:light:0000A001:yeelink-color:1",
+    "services": [
+        {
+            "iid": 1,
+            "type": "urn:miot-spec-v2:service:device-information:00007801:yeelink-color:1",
+            "properties": [],
+            "actions": [],
+        },
+        {
+            "iid": 2,
+            "type": "urn:miot-spec-v2:service:light:00007802:yeelink-color:1",
+            "properties": [
+                {
+                    "iid": 1,
+                    "type": "urn:miot-spec-v2:property:on:00000006:yeelink-color:1",
+                    "format": "bool",
+                    "access": ["read", "write"],
+                },
+                {
+                    "iid": 2,
+                    "type": "urn:miot-spec-v2:property:brightness:00000003:yeelink-color:1",
+                    "format": "uint8",
+                    "access": ["read", "write"],
+                    "value-range": [1, 100, 1],
+                },
+                {
+                    "iid": 3,
+                    "type": "urn:miot-spec-v2:property:color-temperature:0000000F:yeelink-color:1",
+                    "format": "uint32",
+                    "access": ["read", "write"],
+                    "value-range": [1700, 6500, 1],
+                },
+            ],
+            "actions": [
+                {"iid": 1, "type": "urn:miot-spec-v2:action:toggle:00002811:yeelink:1", "in": []}
+            ],
+        },
+    ],
+}
+
+
+def test_rc4_roundtrip_and_drop():
+    key = b"0123456789abcdef"
+    data = b'{"code":0,"result":[]}'
+    enc = cloud.rc4(key, data)
+    assert enc != data and cloud.rc4(key, enc) == data
+
+
+def test_encrypted_request_decrypts_back():
+    ssec = base64.b64encode(b"s" * 16).decode()
+    nonce = cloud.gen_nonce(1_700_000_000_000)
+    fields = cloud.encrypt_params("/home/device_list", ssec, nonce, {"data": '{"a":1}'})
+    assert set(fields) == {"data", "rc4_hash__", "signature", "ssecurity", "_nonce"}
+    key = base64.b64decode(cloud.signed_nonce(ssec, nonce))
+    assert cloud.rc4(key, base64.b64decode(fields["data"])) == b'{"a":1}'
+    body = base64.b64encode(cloud.rc4(key, b'{"code":0}')).decode()
+    assert cloud.decrypt_body(ssec, nonce, body) == {"code": 0}
+
+
+class FakeCloud:
+    def __init__(self):
+        self.account = {"servers": ["ru"]}
+        self.sets = []
+        self.moved = set()
+
+    async def homes(self, server):
+        return [
+            {
+                "name": "Мой дом",
+                "dids": [],
+                "roomlist": [
+                    {
+                        "id": "r1",
+                        "name": "Спальня",
+                        "dids": [d for d in ("1", "2") if d not in self.moved],
+                    },
+                    {"id": "r2", "name": "Кухня", "dids": list(self.moved)},
+                ],
+            }
+        ]
+
+    async def move_to_room(self, server, room, did):
+        assert room["id"] == "r2"
+        self.moved.add(did)
+
+    async def devices(self, server):
+        return [
+            {"did": "1", "name": "Люстра 1", "model": "yeelink.light.color1", "isOnline": True},
+            {"did": "2", "name": "Люстра 2", "model": "yeelink.light.color1", "isOnline": True},
+        ]
+
+    async def get_props(self, server, params):
+        return [{**p, "code": 0, "value": 50} for p in params]
+
+    async def set_props(self, server, params):
+        self.sets.append(params)
+        return [{**p, "code": 0} for p in params]
+
+
+@pytest.fixture
+def fake(monkeypatch, tmp_path):
+    monkeypatch.setenv("XIAOMI_CLOUD_CACHE", str(tmp_path))
+    fc = FakeCloud()
+    monkeypatch.setattr(server, "_cloud", fc)
+    server._devices.clear()
+    (tmp_path / "instances.json").write_text(
+        json.dumps(
+            {"instances": [{"model": "yeelink.light.color1", "version": 1, "type": SPEC["type"]}]}
+        )
+    )
+    (tmp_path / f"spec_{SPEC['type'].replace(':', '_')}.json").write_text(json.dumps(SPEC))
+    monkeypatch.setattr(server, "specs", spec.Specs())
+    return fc
+
+
+async def test_devices_have_rooms_and_names_resolve(fake):
+    devs = await server.list_devices()
+    assert {d["room"] for d in devs} == {"Спальня"}
+    assert (await server._device("люстра 2"))["did"] == "2"
+    with pytest.raises(server.XiaomiError, match="matches 2"):
+        await server._device("Люстра")
+
+
+async def test_get_device_reads_values(fake):
+    dev = await server.get_device("Люстра 1")
+    light = next(s for s in dev["services"] if s["name"] == "light")
+    assert {p["name"]: p["value"] for p in light["properties"]}["brightness"] == 50
+
+
+async def test_light_sets_on_and_clamps(fake):
+    res = await server.light("Люстра 1", brightness=40, color_temp_k=9000)
+    assert res["set"] == {"on": True, "brightness": 40, "color-temperature": 6500}
+    assert [p["piid"] for p in fake.sets[0]] == [1, 2, 3]
+    with pytest.raises(server.XiaomiError, match="no \\['color'\\]"):
+        await server.light("Люстра 1", rgb="#ff0000")
+
+
+async def test_set_property_by_name(fake):
+    await server.set_property("Люстра 2", "light", "on", False)
+    assert fake.sets[-1] == [{"did": "2", "siid": 2, "piid": 1, "value": False}]
+
+
+async def test_set_room_moves_and_reads_back(fake):
+    res = await server.set_room("Люстра 2", "кухня")
+    assert res == {"device": "Люстра 2", "room": "Кухня"}
+    with pytest.raises(server.XiaomiError, match="rooms"):
+        await server.set_room("Люстра 1", "Ванная")
