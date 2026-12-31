@@ -59,13 +59,13 @@ uv tool install git+https://github.com/oviron/xiaomi-cloud-mcp
 
 Если после этого терминал не находит команду, выполните `uv tool update-shell` и откройте новое окно.
 
-Чтобы остаться на одной версии, добавьте в конец адреса её тег: `@v0.1.1`. В
+Чтобы остаться на одной версии, добавьте в конец адреса её тег: `@v0.1.2`. В
 [релизах](https://github.com/oviron/xiaomi-cloud-mcp/releases) лежат также wheel, `SHA256SUMS` и подтверждение сборки,
 которое можно проверить через GitHub CLI:
 
 ```bash
-gh release download v0.1.1 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
-gh attestation verify xiaomi_cloud_mcp-0.1.1-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
+gh release download v0.1.2 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
+gh attestation verify xiaomi_cloud_mcp-0.1.2-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
 ```
 
 ## Вход
@@ -230,6 +230,7 @@ rm -r ~/.cache/xiaomi-cloud-mcp
 | `no MIoT spec for model ...`      | На miot-spec.org нет опубликованной спецификации этой модели, см. [Ограничения](#ограничения).                                                                                                     |
 | `device ... matches N devices`    | В сообщении перечислены подходящие названия. Укажите более длинную часть или id.                                                                                                                   |
 | `QR login timed out`              | Срок действия кода истёк. Запустите `login` ещё раз.                                                                                                                                               |
+| `request to ... failed: ...`      | Нет связи с этим сервером Xiaomi или с miot-spec.org либо ответ не пришёл вовремя. Проверьте сеть и повторите.                                                                                     |
 
 Если клиент вообще не может запустить сервер, укажите полный путь к команде, как в примере для Claude Desktop.
 

@@ -4,6 +4,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-31
+
+### Fixed
+
+- A failed tool call tells the agent the reason: a network failure of the Xiaomi cloud or of miot-spec.org. With MCP SDK 2.x the agent saw only `Error executing tool`.
+- A device list that failed halfway no longer replaces the complete one.
+
 ## [0.1.1] - 2026-12-31
 
 ### Added
@@ -29,6 +36,7 @@ First release.
 - `login` by QR code or link, with `--png`; `status` shows the stored account. The service token is renewed automatically.
 - Support for MCP SDK 1.x and 2.x on Python 3.11 to 3.14.
 
-[Unreleased]: https://github.com/oviron/xiaomi-cloud-mcp/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/oviron/xiaomi-cloud-mcp/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/oviron/xiaomi-cloud-mcp/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/oviron/xiaomi-cloud-mcp/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/oviron/xiaomi-cloud-mcp/releases/tag/v0.1.0

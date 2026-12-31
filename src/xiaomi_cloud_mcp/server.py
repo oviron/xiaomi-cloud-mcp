@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+from collections.abc import Awaitable, Callable
 from importlib.metadata import version
 from typing import Annotated, Any
 
+import httpx
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
@@ -41,6 +44,32 @@ class XiaomiError(ToolError):
     """An error whose message the client should see."""
 
 
+def _tool(annotations: ToolAnnotations) -> Callable[[Callable], Callable]:
+    """Register a tool whose errors reach the client: the SDK hides all but ToolError."""
+
+    def decorator(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except ToolError:
+                raise
+            except CloudError as exc:
+                raise XiaomiError(str(exc)) from exc
+            except httpx.HTTPStatusError as exc:  # only the spec site; its URLs hold no secrets
+                host, code = exc.request.url.host, exc.response.status_code
+                raise XiaomiError(f"{host} answered HTTP {code}") from exc
+            except httpx.RequestError as exc:  # the text of a timeout is often empty
+                reason = f"{type(exc).__name__} {exc}".strip()
+                raise XiaomiError(f"request to {exc.request.url.host} failed: {reason}") from exc
+            except Exception as exc:
+                raise XiaomiError(f"{type(exc).__name__}: {exc}") from exc
+
+        return mcp.tool(annotations=annotations)(run)
+
+    return decorator
+
+
 def _get_cloud() -> MiCloud:
     global _cloud
     if _cloud is None:
@@ -71,7 +100,7 @@ async def _load_devices(refresh: bool = False) -> dict[str, dict[str, Any]]:
     servers = cloud.account.get("servers") or await _discover_servers(cloud)
     if not servers:
         raise XiaomiError(f"no devices on any Xiaomi server ({', '.join(SERVERS)})")
-    _devices.clear()
+    devices: dict[str, dict[str, Any]] = {}
     for server in servers:
         rooms: dict[str, tuple[str, str]] = {}
         try:
@@ -84,7 +113,7 @@ async def _load_devices(refresh: bool = False) -> dict[str, dict[str, Any]]:
         for d in await cloud.devices(server):
             did = str(d["did"])
             home, room = rooms.get(did, ("", ""))
-            _devices[did] = {
+            devices[did] = {
                 "did": did,
                 "name": d.get("name", ""),
                 "model": d.get("model", ""),
@@ -93,6 +122,8 @@ async def _load_devices(refresh: bool = False) -> dict[str, dict[str, Any]]:
                 "home": home,
                 "room": room,
             }
+    _devices.clear()  # only now: a request that failed halfway must not leave half a list
+    _devices.update(devices)
     return _devices
 
 
@@ -131,51 +162,43 @@ def _lookup(fn: Any, *args: Any) -> Any:
         raise XiaomiError(e.args[0]) from None
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def list_devices(
     refresh: Annotated[bool, Field(description="Re-read the list from the cloud")] = False,
 ) -> list[dict[str, Any]]:
     """All Mi Home devices of the account: id, name, model, online, home and room."""
-    try:
-        return list((await _load_devices(refresh)).values())
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    return list((await _load_devices(refresh)).values())
 
 
-@mcp.tool(annotations=READ_ONLY)
+@_tool(READ_ONLY)
 async def get_device(
     device: Annotated[str, Field(description="Device id or name (a unique part is enough)")],
 ) -> dict[str, Any]:
     """One device with its MIoT spec and the current value of every readable property."""
-    try:
-        dev = await _device(device)
-        spec = await _spec(dev)
-        readable = [
-            (s, p) for s in spec["services"] for p in s["properties"] if "read" in p["access"]
-        ]
-        params = [{"did": dev["did"], "siid": s["siid"], "piid": p["piid"]} for s, p in readable]
-        values: dict[tuple[int, int], Any] = {}
-        for i in range(0, len(params), 30):
-            for r in await _get_cloud().get_props(dev["server"], params[i : i + 30]):
-                if r.get("code", 0) == 0 and "value" in r:
-                    values[(r["siid"], r["piid"])] = r["value"]
-        services = []
-        for s in spec["services"]:
-            if s["name"] == "device-information":
-                continue
-            props = []
-            for p in s["properties"]:
-                item = {k: v for k, v in p.items() if k != "description" or v != p["name"]}
-                if (s["siid"], p["piid"]) in values:
-                    item["value"] = values[(s["siid"], p["piid"])]
-                props.append(item)
-            services.append({**s, "properties": props})
-        return {**dev, "spec": spec["urn"], "services": services}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    spec = await _spec(dev)
+    readable = [(s, p) for s in spec["services"] for p in s["properties"] if "read" in p["access"]]
+    params = [{"did": dev["did"], "siid": s["siid"], "piid": p["piid"]} for s, p in readable]
+    values: dict[tuple[int, int], Any] = {}
+    for i in range(0, len(params), 30):
+        for r in await _get_cloud().get_props(dev["server"], params[i : i + 30]):
+            if r.get("code", 0) == 0 and "value" in r:
+                values[(r["siid"], r["piid"])] = r["value"]
+    services = []
+    for s in spec["services"]:
+        if s["name"] == "device-information":
+            continue
+        props = []
+        for p in s["properties"]:
+            item = {k: v for k, v in p.items() if k != "description" or v != p["name"]}
+            if (s["siid"], p["piid"]) in values:
+                item["value"] = values[(s["siid"], p["piid"])]
+            props.append(item)
+        services.append({**s, "properties": props})
+    return {**dev, "spec": spec["urn"], "services": services}
 
 
-@mcp.tool(annotations=CONTROL)
+@_tool(CONTROL)
 async def set_property(
     device: Annotated[str, Field(description="Device id or name")],
     service: Annotated[str, Field(description="Service name or siid, e.g. light")],
@@ -183,20 +206,17 @@ async def set_property(
     value: Annotated[Any, Field(description="New value in the property's format")],
 ) -> dict[str, Any]:
     """Set one MIoT property, e.g. light/on=true or light/brightness=40."""
-    try:
-        dev = await _device(device)
-        svc = _lookup(find_service, await _spec(dev), service)
-        prop = _lookup(find_property, svc, property)
-        if "write" not in prop["access"]:
-            raise XiaomiError(f"{svc['name']}/{prop['name']} is read-only")
-        p = {"did": dev["did"], "siid": svc["siid"], "piid": prop["piid"], "value": value}
-        _check(await _get_cloud().set_props(dev["server"], [p]), "set_property")
-        return {"device": dev["name"], "set": f"{svc['name']}/{prop['name']}", "value": value}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    svc = _lookup(find_service, await _spec(dev), service)
+    prop = _lookup(find_property, svc, property)
+    if "write" not in prop["access"]:
+        raise XiaomiError(f"{svc['name']}/{prop['name']} is read-only")
+    p = {"did": dev["did"], "siid": svc["siid"], "piid": prop["piid"], "value": value}
+    _check(await _get_cloud().set_props(dev["server"], [p]), "set_property")
+    return {"device": dev["name"], "set": f"{svc['name']}/{prop['name']}", "value": value}
 
 
-@mcp.tool(annotations=CONTROL)
+@_tool(CONTROL)
 async def call_action(
     device: Annotated[str, Field(description="Device id or name")],
     service: Annotated[str, Field(description="Service name or siid")],
@@ -204,18 +224,15 @@ async def call_action(
     args: Annotated[list[Any] | None, Field(description="Action input values, in order")] = None,
 ) -> dict[str, Any]:
     """Run one MIoT action of a device."""
-    try:
-        dev = await _device(device)
-        svc = _lookup(find_service, await _spec(dev), service)
-        act = _lookup(find_action, svc, action)
-        res = await _get_cloud().action(
-            dev["server"], dev["did"], svc["siid"], act["aiid"], args or []
-        )
-        if isinstance(res, dict) and res.get("code", 0) != 0:
-            raise XiaomiError(f"action refused: {res}")
-        return {"device": dev["name"], "action": f"{svc['name']}/{act['name']}", "result": res}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    svc = _lookup(find_service, await _spec(dev), service)
+    act = _lookup(find_action, svc, action)
+    res = await _get_cloud().action(
+        dev["server"], dev["did"], svc["siid"], act["aiid"], args or []
+    )
+    if isinstance(res, dict) and res.get("code", 0) != 0:
+        raise XiaomiError(f"action refused: {res}")
+    return {"device": dev["name"], "action": f"{svc['name']}/{act['name']}", "result": res}
 
 
 def _clamp(value: int, rng: list[int] | None) -> int:
@@ -224,7 +241,7 @@ def _clamp(value: int, rng: list[int] | None) -> int:
     return value
 
 
-@mcp.tool(annotations=CONTROL)
+@_tool(CONTROL)
 async def light(
     device: Annotated[str, Field(description="Lamp id or name")],
     on: Annotated[bool | None, Field(description="Turn on or off")] = None,
@@ -238,77 +255,68 @@ async def light(
 
     Setting brightness, temperature or color also turns the lamp on.
     """
-    try:
-        dev = await _device(device)
-        svc = _lookup(find_service, await _spec(dev), "light")
-        props = {p["name"]: p for p in svc["properties"]}
-        want: list[tuple[str, Any]] = []
-        if on is False:
-            want.append(("on", False))
-        else:
-            if on or any(v is not None for v in (brightness, color_temp_k, rgb)):
-                want.append(("on", True))
-            if brightness is not None:
-                want.append(
-                    ("brightness", _clamp(brightness, props.get("brightness", {}).get("range")))
-                )
-            if color_temp_k is not None:
-                ct = props.get("color-temperature", {})
-                want.append(("color-temperature", _clamp(color_temp_k, ct.get("range"))))
-            if rgb is not None:
-                want.append(("color", int(rgb.lstrip("#"), 16)))
-        if not want:
-            raise XiaomiError("nothing to change: give on, brightness, color_temp_k or rgb")
-        missing = [n for n, _ in want if n not in props]
-        if missing:
-            raise XiaomiError(f"this lamp has no {missing}; it has {sorted(props)}")
-        params = [
-            {"did": dev["did"], "siid": svc["siid"], "piid": props[n]["piid"], "value": v}
-            for n, v in want
-        ]
-        _check(await _get_cloud().set_props(dev["server"], params), "light")
-        return {"device": dev["name"], "set": dict(want)}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    svc = _lookup(find_service, await _spec(dev), "light")
+    props = {p["name"]: p for p in svc["properties"]}
+    want: list[tuple[str, Any]] = []
+    if on is False:
+        want.append(("on", False))
+    else:
+        if on or any(v is not None for v in (brightness, color_temp_k, rgb)):
+            want.append(("on", True))
+        if brightness is not None:
+            want.append(
+                ("brightness", _clamp(brightness, props.get("brightness", {}).get("range")))
+            )
+        if color_temp_k is not None:
+            ct = props.get("color-temperature", {})
+            want.append(("color-temperature", _clamp(color_temp_k, ct.get("range"))))
+        if rgb is not None:
+            want.append(("color", int(rgb.lstrip("#"), 16)))
+    if not want:
+        raise XiaomiError("nothing to change: give on, brightness, color_temp_k or rgb")
+    missing = [n for n, _ in want if n not in props]
+    if missing:
+        raise XiaomiError(f"this lamp has no {missing}; it has {sorted(props)}")
+    params = [
+        {"did": dev["did"], "siid": svc["siid"], "piid": props[n]["piid"], "value": v}
+        for n, v in want
+    ]
+    _check(await _get_cloud().set_props(dev["server"], params), "light")
+    return {"device": dev["name"], "set": dict(want)}
 
 
-@mcp.tool(annotations=CONTROL)
+@_tool(CONTROL)
 async def rename_device(
     device: Annotated[str, Field(description="Device id or current name")],
     name: Annotated[str, Field(description="New name", min_length=1, max_length=64)],
 ) -> dict[str, Any]:
     """Rename a device in the Mi Home account."""
-    try:
-        dev = await _device(device)
-        await _get_cloud().rename(dev["server"], dev["did"], name)
-        await _load_devices(refresh=True)
-        return {"did": dev["did"], "was": dev["name"], "now": _devices[dev["did"]]["name"]}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    await _get_cloud().rename(dev["server"], dev["did"], name)
+    await _load_devices(refresh=True)
+    return {"did": dev["did"], "was": dev["name"], "now": _devices[dev["did"]]["name"]}
 
 
-@mcp.tool(annotations=CONTROL)
+@_tool(CONTROL)
 async def set_room(
     device: Annotated[str, Field(description="Device id or name")],
     room: Annotated[str, Field(description="Name of an existing room in the device's home")],
 ) -> dict[str, Any]:
     """Move a device to another room of its Mi Home home."""
-    try:
-        dev = await _device(device)
-        cloud = _get_cloud()
-        rooms = [
-            r
-            for h in await cloud.homes(dev["server"])
-            if dev["did"]
-            in (h.get("dids") or [])
-            + [d for r in h.get("roomlist") or [] for d in r.get("dids") or []]
-            for r in h.get("roomlist") or []
-        ]
-        target = next((r for r in rooms if r["name"].lower() == room.strip().lower()), None)
-        if target is None:
-            raise XiaomiError(f"no room {room!r}; rooms: {[r['name'] for r in rooms]}")
-        await cloud.move_to_room(dev["server"], target, dev["did"])
-        await _load_devices(refresh=True)
-        return {"device": dev["name"], "room": _devices[dev["did"]]["room"]}
-    except CloudError as e:
-        raise XiaomiError(str(e)) from e
+    dev = await _device(device)
+    cloud = _get_cloud()
+    rooms = [
+        r
+        for h in await cloud.homes(dev["server"])
+        if dev["did"]
+        in (h.get("dids") or [])
+        + [d for r in h.get("roomlist") or [] for d in r.get("dids") or []]
+        for r in h.get("roomlist") or []
+    ]
+    target = next((r for r in rooms if r["name"].lower() == room.strip().lower()), None)
+    if target is None:
+        raise XiaomiError(f"no room {room!r}; rooms: {[r['name'] for r in rooms]}")
+    await cloud.move_to_room(dev["server"], target, dev["did"])
+    await _load_devices(refresh=True)
+    return {"device": dev["name"], "room": _devices[dev["did"]]["room"]}
