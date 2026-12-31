@@ -279,3 +279,25 @@ async def test_overlapping_refreshes_keep_the_newest_list(fake, monkeypatch):
     go.set()
     await asyncio.gather(first, second)
     assert [d["name"] for d in await server.list_devices()] == ["new"]
+
+
+async def test_region_that_failed_is_asked_again(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("XIAOMI_CLOUD_CONFIG", str(tmp_path / "account.json"))
+    fake.account["servers"] = []
+    plain, down = fake.devices, {"ru", "de"}
+
+    async def devices(server_name):
+        if server_name in down:
+            raise cloud.CloudError(f"{server_name}: HTTP 502")
+        if server_name not in ("ru", "de"):
+            return []
+        return [{**d, "did": server_name + d["did"]} for d in await plain(server_name)]
+
+    monkeypatch.setattr(fake, "devices", devices)
+    assert "HTTP 502" in await _error_text("list_devices", {})
+    down.remove("ru")
+    assert len(await server.list_devices()) == 2
+    assert not fake.account["servers"]
+    down.clear()
+    assert len(await server.list_devices(refresh=True)) == 4
+    assert fake.account["servers"] == ["de", "ru"]

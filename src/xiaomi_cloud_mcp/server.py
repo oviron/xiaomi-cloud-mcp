@@ -83,15 +83,21 @@ def _get_cloud() -> MiCloud:
 
 
 async def _discover_servers(cloud: MiCloud) -> list[str]:
+    failures: list[Exception] = []
+
     async def probe(server: str) -> str | None:
         try:
             return server if await cloud.devices(server) else None
-        except CloudError:
+        except (CloudError, httpx.RequestError) as exc:
+            failures.append(exc)
             return None
 
     found = [s for s in await asyncio.gather(*(probe(s) for s in SERVERS)) if s]
-    cloud.account = {**cloud.account, "servers": found}
-    save_account(cloud.account)
+    if failures and not found:
+        raise failures[0]
+    if not failures:  # otherwise a region that was down would be forgotten for good
+        cloud.account = {**cloud.account, "servers": found}
+        save_account(cloud.account)
     return found
 
 

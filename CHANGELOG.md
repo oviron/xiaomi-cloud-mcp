@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A failed tool call tells the agent the reason: a network failure of the Xiaomi cloud or of miot-spec.org. With MCP SDK 2.x the agent saw only `Error executing tool`. Failures are named by their type only, because their text can hold a token.
 - A device list that failed halfway is read again instead of being taken for the complete one, and overlapping refreshes no longer bring back old data.
+- A region that did not answer during the first search for devices is asked again. Before, it was left out until the next login.
 
 ## [0.1.1] - 2026-12-31
 
