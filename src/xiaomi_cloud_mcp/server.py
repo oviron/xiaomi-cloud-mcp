@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from importlib.metadata import version
 from typing import Annotated, Any
 
 from mcp.types import ToolAnnotations
@@ -13,8 +14,14 @@ try:  # mcp >= 2: FastMCP was renamed to MCPServer
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:  # mcp 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer
+    from mcp.server.fastmcp import FastMCP
     from mcp.server.fastmcp.exceptions import ToolError
+
+    def MCPServer(name: str, version: str) -> FastMCP:  # noqa: N802
+        server = FastMCP(name)
+        server._mcp_server.version = version  # FastMCP has no argument for it
+        return server
+
 
 from .cloud import SERVERS, CloudError, MiCloud, load_account, save_account
 from .spec import Specs, find_action, find_property, find_service
@@ -24,7 +31,7 @@ CONTROL = ToolAnnotations(destructiveHint=True, idempotentHint=False, openWorldH
 
 logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines carry signed URLs
 
-mcp = MCPServer("xiaomi-cloud")
+mcp = MCPServer("xiaomi-cloud", version=version("xiaomi-cloud-mcp"))
 specs = Specs()
 _cloud: MiCloud | None = None
 _devices: dict[str, dict[str, Any]] = {}

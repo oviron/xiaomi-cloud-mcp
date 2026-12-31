@@ -57,8 +57,7 @@ def save_account(data: dict[str, Any], path: Path | None = None) -> None:
     """Write atomically; the file and its folder stay private (they hold the pass token)."""
     path = path or config_path()
     with _lock:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(path.parent, 0o700)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:

@@ -1,5 +1,9 @@
 import base64
 import json
+import stat
+import subprocess
+import sys
+from importlib.metadata import version
 
 import pytest
 
@@ -153,3 +157,38 @@ async def test_set_room_moves_and_reads_back(fake):
     assert res == {"device": "Люстра 2", "room": "Кухня"}
     with pytest.raises(server.XiaomiError, match="rooms"):
         await server.set_room("Люстра 1", "Ванная")
+
+
+def test_server_reports_its_version():
+    init = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"},
+        },
+    }
+    with subprocess.Popen(
+        [sys.executable, "-m", "xiaomi_cloud_mcp.cli"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        proc.stdin.write(json.dumps(init) + "\n")
+        proc.stdin.flush()
+        info = json.loads(proc.stdout.readline())["result"]["serverInfo"]
+        proc.stdin.close()
+    assert info["version"] == version("xiaomi-cloud-mcp")
+
+
+def test_only_a_new_folder_is_made_private(tmp_path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o755)
+    for folder, mode in ((shared, 0o755), (tmp_path / "new", 0o700)):
+        path = folder / "account.json"
+        cloud.save_account({}, path)
+        assert stat.S_IMODE(folder.stat().st_mode) == mode
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
