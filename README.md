@@ -227,7 +227,7 @@ Uninstalling does not end the login on the server side; see [above](#security-an
 | `no MIoT spec for model ...`      | miot-spec.org has no released spec for this model, see [Limits](#limits).                                                                                                             |
 | `device ... matches N devices`    | The message lists the matching names. Use a longer part of the name or the id.                                                                                                        |
 | `QR login timed out`              | The code has expired. Run `login` again.                                                                                                                                              |
-| `request to ... failed: ...`      | No connection to that server of Xiaomi or to miot-spec.org, or no answer in time. Check the network and try again.                                                                    |
+| `request to ... failed: ...`      | No connection to that server of Xiaomi or to miot-spec.org, or no answer in time. Check the network. A change may still have gone through: look at the device before repeating it.    |
 
 If the client cannot start the server at all, use the full path to the command, as in the Claude Desktop example.
 

@@ -38,6 +38,7 @@ mcp = MCPServer("xiaomi-cloud", version=version("xiaomi-cloud-mcp"))
 specs = Specs()
 _cloud: MiCloud | None = None
 _devices: dict[str, dict[str, Any]] = {}
+_loading = asyncio.Lock()
 
 
 class XiaomiError(ToolError):
@@ -59,11 +60,12 @@ def _tool(annotations: ToolAnnotations) -> Callable[[Callable], Callable]:
             except httpx.HTTPStatusError as exc:  # only the spec site; its URLs hold no secrets
                 host, code = exc.request.url.host, exc.response.status_code
                 raise XiaomiError(f"{host} answered HTTP {code}") from exc
-            except httpx.RequestError as exc:  # the text of a timeout is often empty
-                reason = f"{type(exc).__name__} {exc}".strip()
-                raise XiaomiError(f"request to {exc.request.url.host} failed: {reason}") from exc
+            except httpx.RequestError as exc:
+                # Not str(exc): it can quote the Cookie header with the token.
+                host, reason = exc.request.url.host, type(exc).__name__
+                raise XiaomiError(f"request to {host} failed: {reason}") from exc
             except Exception as exc:
-                raise XiaomiError(f"{type(exc).__name__}: {exc}") from exc
+                raise XiaomiError(f"unexpected {type(exc).__name__}") from exc
 
         return mcp.tool(annotations=annotations)(run)
 
@@ -96,6 +98,14 @@ async def _discover_servers(cloud: MiCloud) -> list[str]:
 async def _load_devices(refresh: bool = False) -> dict[str, dict[str, Any]]:
     if _devices and not refresh:
         return _devices
+    async with _loading:  # an older answer must not overwrite a newer one
+        if refresh or not _devices:
+            _devices.clear()  # if a request fails, the next call reads the list again
+            _devices.update(await _read_devices())
+    return _devices
+
+
+async def _read_devices() -> dict[str, dict[str, Any]]:
     cloud = _get_cloud()
     servers = cloud.account.get("servers") or await _discover_servers(cloud)
     if not servers:
@@ -122,9 +132,7 @@ async def _load_devices(refresh: bool = False) -> dict[str, dict[str, Any]]:
                 "home": home,
                 "room": room,
             }
-    _devices.clear()  # only now: a request that failed halfway must not leave half a list
-    _devices.update(devices)
-    return _devices
+    return devices
 
 
 async def _device(ref: str) -> dict[str, Any]:

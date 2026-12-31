@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import stat
@@ -209,8 +210,8 @@ async def _error_text(tool, args):
     ("answer", "reason"),
     [
         (
-            httpx.ConnectError("no route to host"),
-            "request to ru.api.io.mi.com failed: ConnectError no route",
+            httpx.LocalProtocolError("Illegal header value b'serviceToken=SECRET'"),
+            "request to ru.api.io.mi.com failed: LocalProtocolError",
         ),
         (httpx.ReadTimeout(""), "request to ru.api.io.mi.com failed: ReadTimeout"),
         (httpx.Response(502), "/home/device_list on ru: HTTP 502"),  # rooms are optional
@@ -243,16 +244,38 @@ async def test_spec_site_failure_reaches_the_client(fake, monkeypatch, tmp_path)
     assert "miot-spec.org answered HTTP 503" in text
 
 
-async def test_failed_refresh_keeps_the_whole_list(fake, monkeypatch):
+async def test_failed_refresh_leaves_no_partial_list(fake, monkeypatch):
     fake.account["servers"] = ["ru", "de"]
-    plain = fake.devices
-    before = await server.list_devices()
+    plain, down = fake.devices, True
 
     async def devices(server_name):
-        if server_name == "de":
+        if server_name == "de" and down:
             raise httpx.ConnectError("", request=httpx.Request("POST", "https://de.api.io.mi.com"))
-        return (await plain(server_name))[:1]
+        return [{**d, "did": server_name + d["did"]} for d in await plain(server_name)]
 
     monkeypatch.setattr(fake, "devices", devices)
-    assert "ConnectError" in await _error_text("list_devices", {"refresh": True})
-    assert await server.list_devices() == before
+    for refresh in (True, False):
+        assert "ConnectError" in await _error_text("list_devices", {"refresh": refresh})
+    down = False
+    assert len(await server.list_devices()) == 4
+
+
+async def test_overlapping_refreshes_keep_the_newest_list(fake, monkeypatch):
+    names, started, go = ["old"], asyncio.Event(), asyncio.Event()
+
+    async def devices(server_name):
+        name = names[-1]
+        if not started.is_set():
+            started.set()
+            await go.wait()
+        return [{"did": "1", "name": name, "model": "m", "isOnline": True}]
+
+    monkeypatch.setattr(fake, "devices", devices)
+    first = asyncio.create_task(server.list_devices(refresh=True))
+    await started.wait()
+    names.append("new")
+    second = asyncio.create_task(server.list_devices(refresh=True))
+    await asyncio.sleep(0)
+    go.set()
+    await asyncio.gather(first, second)
+    assert [d["name"] for d in await server.list_devices()] == ["new"]
