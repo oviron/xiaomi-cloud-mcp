@@ -59,13 +59,13 @@ uv tool install git+https://github.com/oviron/xiaomi-cloud-mcp
 
 If the shell does not find the command afterwards, run `uv tool update-shell` and open a new terminal.
 
-To stay on one release, add its tag: `@v0.1.1` at the end of the address.
+To stay on one release, add its tag: `@v0.1.2` at the end of the address.
 [Releases](https://github.com/oviron/xiaomi-cloud-mcp/releases) also have the wheel, `SHA256SUMS` and a build
 attestation, which you can check with the GitHub CLI:
 
 ```bash
-gh release download v0.1.1 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
-gh attestation verify xiaomi_cloud_mcp-0.1.1-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
+gh release download v0.1.2 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
+gh attestation verify xiaomi_cloud_mcp-0.1.2-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
 ```
 
 ## Sign in
@@ -219,14 +219,15 @@ Uninstalling does not end the login on the server side; see [above](#security-an
 
 ## Troubleshooting
 
-| Message                           | What to do                                                                                                                                                                            |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not logged in`                   | Run `xiaomi-cloud-mcp login`.                                                                                                                                                         |
-| `the Xiaomi login has expired`    | The pass token no longer works. Run `xiaomi-cloud-mcp login`, then restart the MCP server or the client.                                                                              |
-| `no devices on any Xiaomi server` | No region returned devices. Either the account has none (check that it is the one the Mi Home app uses), or the requests failed: try again, then log in again and restart the server. |
-| `no MIoT spec for model ...`      | miot-spec.org has no released spec for this model, see [Limits](#limits).                                                                                                             |
-| `device ... matches N devices`    | The message lists the matching names. Use a longer part of the name or the id.                                                                                                        |
-| `QR login timed out`              | The code has expired. Run `login` again.                                                                                                                                              |
+| Message                           | What to do                                                                                                                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not logged in`                   | Run `xiaomi-cloud-mcp login`.                                                                                                                                                      |
+| `the Xiaomi login has expired`    | The pass token no longer works. Run `xiaomi-cloud-mcp login`, then restart the MCP server or the client.                                                                           |
+| `no devices on any Xiaomi server` | Every region answered, and none has devices. Check that the account is the one the Mi Home app uses.                                                                               |
+| `no MIoT spec for model ...`      | miot-spec.org has no released spec for this model, see [Limits](#limits).                                                                                                          |
+| `device ... matches N devices`    | The message lists the matching names. Use a longer part of the name or the id.                                                                                                     |
+| `QR login timed out`              | The code has expired. Run `login` again.                                                                                                                                           |
+| `request to ... failed: ...`      | No connection to that server of Xiaomi or to miot-spec.org, or no answer in time. Check the network. A change may still have gone through: look at the device before repeating it. |
 
 If the client cannot start the server at all, use the full path to the command, as in the Claude Desktop example.
 

@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import stat
@@ -5,6 +6,7 @@ import subprocess
 import sys
 from importlib.metadata import version
 
+import httpx
 import pytest
 
 from xiaomi_cloud_mcp import cloud, server, spec
@@ -192,3 +194,110 @@ def test_only_a_new_folder_is_made_private(tmp_path):
         cloud.save_account({}, path)
         assert stat.S_IMODE(folder.stat().st_mode) == mode
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+async def _error_text(tool, args):
+    """What the client gets when a tool fails."""
+    try:
+        result = await server.mcp.call_tool(tool, args)
+    except server.ToolError as exc:  # mcp 1.x raises
+        return str(exc)
+    assert result.is_error  # mcp 2.x returns an error result
+    return result.content[0].text
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (
+            httpx.LocalProtocolError("Illegal header value b'serviceToken=SECRET'"),
+            "request to ru.api.io.mi.com failed: LocalProtocolError",
+        ),
+        (httpx.ReadTimeout(""), "request to ru.api.io.mi.com failed: ReadTimeout"),
+        (httpx.Response(502), "/home/device_list on ru: HTTP 502"),  # rooms are optional
+    ],
+)
+async def test_cloud_failure_reaches_the_client(monkeypatch, answer, reason):
+    def handle(request):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    account = {
+        "user_id": "1",
+        "ssecurity": base64.b64encode(b"s" * 16).decode(),
+        "service_token": "SECRET",
+        "servers": ["ru"],
+    }
+    mi = cloud.MiCloud(account, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(server, "_cloud", mi)
+    server._devices.clear()
+    text = await _error_text("list_devices", {})
+    assert reason in text and "SECRET" not in text
+
+
+async def test_spec_site_failure_reaches_the_client(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("XIAOMI_CLOUD_CACHE", str(tmp_path / "empty"))
+    down = httpx.MockTransport(lambda request: httpx.Response(503))
+    monkeypatch.setattr(server, "specs", spec.Specs(transport=down))
+    text = await _error_text("get_device", {"device": "1"})
+    assert "miot-spec.org answered HTTP 503" in text
+
+
+async def test_failed_refresh_leaves_no_partial_list(fake, monkeypatch):
+    fake.account["servers"] = ["ru", "de"]
+    plain, down = fake.devices, True
+
+    async def devices(server_name):
+        if server_name == "de" and down:
+            raise httpx.ConnectError("", request=httpx.Request("POST", "https://de.api.io.mi.com"))
+        return [{**d, "did": server_name + d["did"]} for d in await plain(server_name)]
+
+    monkeypatch.setattr(fake, "devices", devices)
+    for refresh in (True, False):
+        assert "ConnectError" in await _error_text("list_devices", {"refresh": refresh})
+    down = False
+    assert len(await server.list_devices()) == 4
+
+
+async def test_overlapping_refreshes_keep_the_newest_list(fake, monkeypatch):
+    names, started, go = ["old"], asyncio.Event(), asyncio.Event()
+
+    async def devices(server_name):
+        name = names[-1]
+        if not started.is_set():
+            started.set()
+            await go.wait()
+        return [{"did": "1", "name": name, "model": "m", "isOnline": True}]
+
+    monkeypatch.setattr(fake, "devices", devices)
+    first = asyncio.create_task(server.list_devices(refresh=True))
+    await started.wait()
+    names.append("new")
+    second = asyncio.create_task(server.list_devices(refresh=True))
+    await asyncio.sleep(0)
+    go.set()
+    await asyncio.gather(first, second)
+    assert [d["name"] for d in await server.list_devices()] == ["new"]
+
+
+async def test_region_that_failed_is_asked_again(fake, monkeypatch, tmp_path):
+    monkeypatch.setenv("XIAOMI_CLOUD_CONFIG", str(tmp_path / "account.json"))
+    fake.account["servers"] = []
+    plain, down = fake.devices, {"ru", "de"}
+
+    async def devices(server_name):
+        if server_name in down:
+            raise cloud.CloudError(f"{server_name}: HTTP 502")
+        if server_name not in ("ru", "de"):
+            return []
+        return [{**d, "did": server_name + d["did"]} for d in await plain(server_name)]
+
+    monkeypatch.setattr(fake, "devices", devices)
+    assert "HTTP 502" in await _error_text("list_devices", {})
+    down.remove("ru")
+    assert len(await server.list_devices()) == 2
+    assert not fake.account["servers"]
+    down.clear()
+    assert len(await server.list_devices(refresh=True)) == 4
+    assert fake.account["servers"] == ["de", "ru"]
