@@ -1,7 +1,7 @@
 [project]
 name = "xiaomi-cloud-mcp"
 version = "0.1.0"
-description = "MCP server for Xiaomi Mi Home cloud (MIoT) devices: QR login, any region, spec-aware control"
+description = "MCP server for Xiaomi Mi Home (MIoT) devices over the cloud: QR login, any region, named properties and actions"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -10,6 +10,11 @@ dependencies = [
     "httpx>=0.27",
     "segno>=1.6",
 ]
+
+[project.urls]
+Repository = "https://github.com/oviron/xiaomi-cloud-mcp"
+Changelog = "https://github.com/oviron/xiaomi-cloud-mcp/blob/main/CHANGELOG.md"
+Issues = "https://github.com/oviron/xiaomi-cloud-mcp/issues"
 
 [project.scripts]
 xiaomi-cloud-mcp = "xiaomi_cloud_mcp.cli:main"
