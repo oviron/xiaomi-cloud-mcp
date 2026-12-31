@@ -39,8 +39,8 @@ light(device="desk lamp", brightness=30, color_temp_k=2700)
 
 ## What it reads and what it changes
 
-- **Reads:** the devices of the account with their id, name, model, home, room and online state, and the current value
-  of every readable property.
+- **Reads:** the devices of the account with their id, name, model, home, room and online state, the spec of a device
+  and the values of its readable properties, except the `device-information` service.
 - **Changes:** any writable property and any action in a device's spec. That includes appliances, not only lamps.
 - **Changes in the account:** `rename_device` and `set_room` edit the home itself, so the new name or room shows up in
   the Mi Home app.
@@ -59,13 +59,13 @@ uv tool install git+https://github.com/oviron/xiaomi-cloud-mcp
 
 If the shell does not find the command afterwards, run `uv tool update-shell` and open a new terminal.
 
-To stay on one release, add its tag: `@v0.1.0` at the end of the address.
+To stay on one release, add its tag: `@v0.1.1` at the end of the address.
 [Releases](https://github.com/oviron/xiaomi-cloud-mcp/releases) also have the wheel, `SHA256SUMS` and a build
 attestation, which you can check with the GitHub CLI:
 
 ```bash
-gh release download v0.1.0 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
-gh attestation verify xiaomi_cloud_mcp-0.1.0-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
+gh release download v0.1.1 --repo oviron/xiaomi-cloud-mcp --pattern '*.whl'
+gh attestation verify xiaomi_cloud_mcp-0.1.1-py3-none-any.whl --repo oviron/xiaomi-cloud-mcp
 ```
 
 ## Sign in
@@ -137,15 +137,15 @@ In `~/.cursor/mcp.json`, or `.cursor/mcp.json` for one project:
 
 ## Tools
 
-| Tool            | Access     | What it does                                                          |
-| --------------- | ---------- | --------------------------------------------------------------------- |
-| `list_devices`  | read       | Devices with id, name, model, online state, home and room             |
-| `get_device`    | read       | One device: its spec and the current value of every readable property |
-| `set_property`  | **change** | Set a property by service and property name (or id)                   |
-| `call_action`   | **change** | Run an action by service and action name (or id)                      |
-| `light`         | **change** | Lamp shortcut: on/off, brightness, white temperature, RGB color       |
-| `rename_device` | **change** | Rename a device in the account                                        |
-| `set_room`      | **change** | Move a device to another existing room of its home                    |
+| Tool            | Access     | What it does                                                                                               |
+| --------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `list_devices`  | read       | Devices with id, name, model, online state, home and room                                                  |
+| `get_device`    | read       | One device: its spec without `device-information` and the values of readable properties the cloud returned |
+| `set_property`  | **change** | Set a property by service and property name (or id)                                                        |
+| `call_action`   | **change** | Run an action by service and action name (or id)                                                           |
+| `light`         | **change** | Lamp shortcut: on/off, brightness, white temperature, RGB color                                            |
+| `rename_device` | **change** | Rename a device in the account                                                                             |
+| `set_room`      | **change** | Move a device to another existing room of its home                                                         |
 
 `device` is an id, a name, or a part of a name that fits only one device.
 
@@ -182,13 +182,16 @@ which learns the type of your devices but gets no account data.
 - A model without a released spec on miot-spec.org is listed, but cannot be read or controlled.
 - The device list is kept while the server runs. After adding a device in the app, call `list_devices` with
   `refresh=true`.
-- Regions are remembered at first use. If you later add devices in another region, log in again.
+- Regions are remembered at first use. If you later add devices in another region, log in again and restart the MCP
+  server or the client.
 - `set_room` works with rooms that already exist; it does not create new ones.
 
 ## Security and revoking access
 
 The pass token gives access to your Xiaomi account and is long-lived. It is kept in plain text in
 `~/.config/xiaomi-cloud-mcp/account.json`, readable only by your user (mode `0600`). Do not share or commit this file.
+If the folder does not exist, the server creates it with mode `0700`; it does not change the permissions of an existing
+folder.
 
 To cut off access, change the password at [id.mi.com](https://id.mi.com). Xiaomi's help says this signs you out on all
 devices where the old password is still used. It has not been tested with this server's token.
@@ -216,14 +219,14 @@ Uninstalling does not end the login on the server side; see [above](#security-an
 
 ## Troubleshooting
 
-| Message                           | What to do                                                                                              |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `not logged in`                   | Run `xiaomi-cloud-mcp login`.                                                                           |
-| `the Xiaomi login has expired`    | The pass token no longer works. Log in again.                                                           |
-| `no devices on any Xiaomi server` | The account has no devices in any region. Check that you signed in to the account the Mi Home app uses. |
-| `no MIoT spec for model ...`      | miot-spec.org has no released spec for this model, see [Limits](#limits).                               |
-| `device ... matches N devices`    | The message lists the matching names. Use a longer part of the name or the id.                          |
-| `QR login timed out`              | The code has expired. Run `login` again.                                                                |
+| Message                           | What to do                                                                                                                                                                            |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not logged in`                   | Run `xiaomi-cloud-mcp login`.                                                                                                                                                         |
+| `the Xiaomi login has expired`    | The pass token no longer works. Run `xiaomi-cloud-mcp login`, then restart the MCP server or the client.                                                                              |
+| `no devices on any Xiaomi server` | No region returned devices. Either the account has none (check that it is the one the Mi Home app uses), or the requests failed: try again, then log in again and restart the server. |
+| `no MIoT spec for model ...`      | miot-spec.org has no released spec for this model, see [Limits](#limits).                                                                                                             |
+| `device ... matches N devices`    | The message lists the matching names. Use a longer part of the name or the id.                                                                                                        |
+| `QR login timed out`              | The code has expired. Run `login` again.                                                                                                                                              |
 
 If the client cannot start the server at all, use the full path to the command, as in the Claude Desktop example.
 
@@ -232,8 +235,8 @@ If the client cannot start the server at all, use the full path to the command, 
 ```bash
 git clone https://github.com/oviron/xiaomi-cloud-mcp
 cd xiaomi-cloud-mcp
-uv run pytest                      # offline, no account needed
-uv run --with 'mcp<2' pytest       # the same with MCP SDK 1.x
+uv run pytest                            # offline, no account needed
+uv run --with 'mcp<2' python -m pytest   # the same with MCP SDK 1.x
 uv run ruff check . && uv run ruff format --check .
 uv build
 ```
